@@ -1,0 +1,18 @@
+# 파이썬·빌드 생성물
+__pycache__/
+*.pyc
+.pio/
+.vscode/
+
+# 실행 기록
+logs/
+*.log
+
+# 학습 데이터·학습 결과 (용량이 크고, 사진에 사람·방이 찍혀 있어 올리지 않는다)
+dataset_arm/
+dataset_arm_split/
+runs_arm/
+runs/
+
+# 예전 모델 백업 (지금 쓰는 best_arm.pt, best.pt 만 올린다)
+best_arm_*.pt

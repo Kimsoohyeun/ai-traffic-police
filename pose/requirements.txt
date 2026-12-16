@@ -1,0 +1,4 @@
+# ④ 포즈 인식 (conda 환경 pose, Python 3.11)
+mediapipe==1.4.0
+opencv-python==5.1.0.95
+paho-mqtt==2.2.0

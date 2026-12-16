@@ -1,0 +1,1006 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI 교통경찰관 — 관제 대시보드</title>
+    <!-- 인터락/비상정지 알림 토스트 (Toastify, CDN). 인터넷이 없으면 아래쪽 기본 토스트로 대신 띄움 -->
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/toastify-js/src/toastify.min.css"
+    />
+    <script src="https://cdn.jsdelivr.net/npm/toastify-js"></script>
+    <style>
+      :root {
+        --bg: #f4f5f7;
+        --card: #fff;
+        --ink: #1d2430;
+        --muted: #6b7380;
+        --line: #dde1e7;
+        --g: #1f9d55;
+        --y: #e5a000;
+        --r: #d64545;
+        --road: #3a3f47;
+        --accent: #2c6be0;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: "Malgun Gothic", system-ui, sans-serif;
+        background: var(--bg);
+        color: var(--ink);
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 12px 20px;
+        background: var(--card);
+        border-bottom: 1px solid var(--line);
+      }
+      header h1 {
+        font-size: 18px;
+        margin: 0;
+        flex: 1;
+      }
+      .pill {
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 13px;
+        font-weight: 600;
+        background: #e8ebf0;
+      }
+      .pill.ok {
+        background: #dcf3e5;
+        color: #11663a;
+      }
+      .pill.bad {
+        background: #fbe0e0;
+        color: #9b1c1c;
+      }
+      .pill.warn {
+        background: #fff1cc;
+        color: #7a5300;
+      }
+      /* 화면 전체 = 머리글 + 격자. 격자가 남은 높이를 다 쓴다 */
+      body {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+      }
+      /* 카드 6개: 가로 3 × 세로 2, 칸 크기 모두 같음 (1fr).
+         화면이 너무 낮으면 줄 높이가 380px 아래로는 줄지 않고 페이지가 스크롤된다 */
+      main {
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-rows: repeat(2, minmax(380px, 1fr));
+        gap: 16px;
+        padding: 16px 20px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 14px 16px;
+        /* 칸 높이에 맞춰 내용(그림·카메라·기록)이 늘고 줄게 세로 flex */
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow: auto; /* 내용이 칸보다 길면 카드 안에서 스크롤 */
+      }
+      .card h2 {
+        font-size: 14px;
+        margin: 0 0 10px;
+        color: var(--muted);
+        font-weight: 600;
+      }
+
+      /* 모드 표시 */
+      #cam {
+        display: block;
+        width: 100%;
+        flex: 1;
+        min-height: 0;
+        object-fit: contain; /* 칸 크기에 맞춰 비율 유지 */
+        background: #111;
+        border-radius: 6px;
+      }
+      /* MQTT 로 받은 영상 (카메라 카드와 같은 모양) + "연결 끊김" 덮개 */
+      .videoBox {
+        position: relative; /* .videoLost 를 영상 위에 겹치기 위해 */
+        flex: 1;
+        min-height: 0;
+        background: #111;
+        border-radius: 6px;
+        overflow: hidden;
+      }
+      .mqttVideo {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: contain; /* 가로 320px 영상을 칸에 맞춰 비율 유지로 키움 */
+      }
+      .videoLost {
+        position: absolute;
+        inset: 0;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        background: rgba(0, 0, 0, 0.6); /* 마지막 장면이 흐리게 비쳐 보임 */
+        color: #ff6b6b;
+        font-size: 22px;
+        font-weight: 800;
+      }
+      .videoLost.on {
+        display: flex;
+      }
+      /* 비상정지 중 MANUAL 입력 버튼: 눌리지 않음을 흐리게 보여 줌 */
+      button:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+      /* 인터락/비상정지 알림 토스트 색 (Toastify 의 className 으로 붙음) */
+      .toastify.alert-interlock {
+        background: #fff1cc;
+        color: #7a5300;
+        font-weight: 700;
+      }
+      .toastify.alert-estop {
+        background: var(--r);
+        color: #fff;
+        font-weight: 700;
+      }
+
+      /* 교차로 그림 (SVG, 남북진행.png / 동서진행.png 모양) */
+      .xing {
+        display: block;
+        width: 100%;
+        flex: 1; /* 카드 남은 높이를 다 쓰고, viewBox 덕분에 정사각형 비율은 유지 */
+        min-height: 0;
+      }
+      #xingCard {
+        overflow: hidden;
+      }
+      .xing .asphalt {
+        fill: #2b3038;
+      }
+      .xing .block {
+        fill: #dfe5dc; /* 보도·잔디 */
+        stroke: #c3cbbf;
+        stroke-width: 2;
+      }
+      .xing .center {
+        fill: #2b3038;
+        transition: fill 0.3s;
+      }
+      .xing .center.occupied {
+        fill: #b7791f; /* 중앙에 차가 있음 (인터락) */
+      }
+      .xing .laneYellow line {
+        stroke: #f2c94c;
+        stroke-width: 2;
+      }
+      .xing .stopLine line {
+        stroke: #f2f2f2;
+        stroke-width: 4;
+      }
+      .xing .bar {
+        fill: url(#hazard);
+        stroke: #7a1c1f;
+        stroke-width: 1.5;
+        transition: transform 0.8s cubic-bezier(0.4, 0, 0.2, 1); /* 팔이 도는 모습이 보이게 */
+      }
+      .xing .robot {
+        fill: #2c6be0;
+        stroke: #fff;
+        stroke-width: 3;
+      }
+      .xing .hub {
+        fill: #fff;
+      }
+      .xing .robotName {
+        font-size: 15px;
+        font-weight: 700;
+        fill: #2b3038;
+      }
+      .xing .tracker circle {
+        fill: #6b7380;
+        stroke: #fff;
+        stroke-width: 2;
+      }
+      .xing .tracker .lens {
+        fill: #9fd3ff;
+        stroke: none;
+      }
+      .xing .tracker text {
+        font-size: 12px;
+        font-weight: 600;
+        fill: #4a525e;
+      }
+      /* 신호 글자: 아스팔트·보도 어디서든 읽히게 흰 테두리 */
+      .xing .sig {
+        font-size: 15px;
+        font-weight: 800;
+        fill: #9aa3ae;
+        paint-order: stroke;
+        stroke: #fff;
+        stroke-width: 4px;
+        stroke-linejoin: round;
+      }
+      .xing .sig.G {
+        fill: var(--g);
+      }
+      .xing .sig.Y {
+        fill: var(--y);
+      }
+      .xing .sig.R {
+        fill: var(--r);
+      }
+      .xing .lamp {
+        fill: #555c66;
+        stroke: #fff;
+        stroke-width: 2;
+        transition: fill 0.3s;
+      }
+      .xing .lamp.G {
+        fill: var(--g);
+        filter: drop-shadow(0 0 4px var(--g));
+      }
+      .xing .lamp.Y {
+        fill: var(--y);
+        filter: drop-shadow(0 0 4px var(--y));
+      }
+      .xing .lamp.R {
+        fill: var(--r);
+        filter: drop-shadow(0 0 4px var(--r));
+      }
+
+      /* 버튼 */
+      button {
+        font: inherit;
+        padding: 9px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: #fff;
+        cursor: pointer;
+        font-weight: 600;
+      }
+      button:hover {
+        background: #f0f2f5;
+      }
+      button.on {
+        background: var(--accent);
+        color: #fff;
+        border-color: var(--accent);
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      #estopBtn {
+        width: 100%;
+        padding: 18px;
+        font-size: 22px;
+        background: var(--r);
+        color: #fff;
+        border: none;
+      }
+      #estopBtn:hover {
+        filter: brightness(1.08);
+      }
+      /* 비상정지 중: 같은 버튼이 '해제' 버튼으로 바뀜 (초록) */
+      #estopBtn.release {
+        background: var(--g);
+      }
+      .qinput {
+        width: 56px;
+        padding: 6px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        font: inherit;
+      }
+      label.small {
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      /* 기록란: 윈도우 터미널 모양 (색은 기본 배색 'Campbell') */
+      #events {
+        font-family:
+          "Cascadia Mono", "Cascadia Code", Consolas, "D2Coding", monospace;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #cccccc;
+        background: #0c0c0c;
+        border-radius: 6px;
+        flex: 1; /* 기록 카드 남은 높이를 다 씀 */
+        min-height: 0;
+        overflow-y: auto;
+        padding: 8px 12px;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      #events::-webkit-scrollbar {
+        width: 10px;
+      }
+      #events::-webkit-scrollbar-thumb {
+        background: #3a3a3a;
+        border-radius: 5px;
+      }
+      #events .ts {
+        color: #767676;
+      } /* 시각: 회색 */
+      #events .mode {
+        color: #61d6d6;
+        font-weight: 700;
+      } /* 모드 전환: 청록 */
+      #events .estop {
+        color: #e74856;
+        font-weight: 700;
+      } /* 비상정지: 빨강 */
+      #events .lock {
+        color: #f9f1a5;
+      } /* 인터락: 노랑 */
+      #events .manual {
+        color: #d670d6;
+      } /* 포즈·MANUAL: 자주 (어두운 배경에서 잘 보이게 밝게) */
+      #events .conn {
+        color: #3b78ff;
+      } /* 접속 상태: 파랑 */
+      #events .sG {
+        color: #16c60c;
+        font-weight: 700;
+      }
+      #events .sY {
+        color: #f9f1a5;
+        font-weight: 700;
+      }
+      #events .sR {
+        color: #e74856;
+      }
+      #toast {
+        position: fixed;
+        bottom: 20px;
+        right: 20px;
+        background: #1d2430;
+        color: #fff;
+        padding: 10px 16px;
+        border-radius: 8px;
+        opacity: 0;
+        transition: opacity 0.2s;
+      }
+      #toast.show {
+        opacity: 0.95;
+      }
+      /* 서보 각도 직접 설정 */
+      .arm-tab {
+        width: 44px;
+        padding: 7px 0;
+        text-align: center;
+      }
+      .servo-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+      .servo-row .sname {
+        width: 92px;
+        font-size: 13px;
+        font-weight: 700;
+      }
+      .servo-row .sname small {
+        display: block;
+        font-weight: 400;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .servo-row input[type="range"] {
+        flex: 1;
+        min-width: 0;
+      }
+      .servo-row .sval {
+        width: 3em;
+        text-align: right;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+      }
+      .servo-row button {
+        padding: 6px 10px;
+      }
+      /* 팔 자세 버튼 */
+      .arm-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 8px;
+        flex-wrap: wrap;
+      }
+      .arm-name {
+        width: 120px;
+        font-weight: 700;
+        font-size: 14px;
+      }
+      .arm-name small {
+        display: block;
+        font-weight: 400;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .pose-btn {
+        width: 44px;
+        padding: 9px 0;
+        text-align: center;
+      }
+      .small {
+        font-size: 12px;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>AI 사거리 교통경찰관 — 관제 대시보드</h1>
+      <span id="mqtt" class="pill">MQTT ?</span>
+      <span id="clients" style="display: none"></span>
+      <!-- 접속 뱃지 숨김 (다시 보려면 style 삭제) -->
+    </header>
+
+    <!-- 카드 6개를 가로 3 × 세로 2 격자로 (높이 모두 같음). 순서대로 채워진다:
+         1줄: 교차로 / 비상정지·모드 / 기록
+         2줄: USB 카메라 / 트래킹 암 카메라(MQTT) / 수신호 웹캠(MQTT)
+         (서보 각도·팔 자세 카드는 주석 처리됨) -->
+    <main>
+      <div class="card" id="xingCard">
+        <!-- 교차로 그림 (남북진행.png / 동서진행.png 모양)
+               팔 W 는 서쪽 도로 위(왼쪽 위), 팔 E 는 동쪽 도로 아래(오른쪽 아래)에 서 있다.
+               남북진행: W 팔은 아래, E 팔은 위를 향해 동서 도로를 막음
+               동서진행: 두 팔이 반시계방향으로 90도 → W 는 오른쪽(북쪽 도로), E 는 왼쪽(남쪽 도로)을 막음 -->
+        <svg class="xing" viewBox="0 0 400 400">
+          <defs>
+            <!-- 횡단보도 줄무늬: 세로 도로용(줄이 세로), 가로 도로용(줄이 가로) -->
+            <pattern id="zebraV" width="12" height="24" patternUnits="userSpaceOnUse">
+              <rect x="2" width="7" height="24" fill="#f2f2f2" />
+            </pattern>
+            <pattern id="zebraH" width="24" height="12" patternUnits="userSpaceOnUse">
+              <rect y="2" width="24" height="7" fill="#f2f2f2" />
+            </pattern>
+            <!-- 차단 막대: 빨강·흰색 사선 (실제 차단기 모양) -->
+            <pattern id="hazard" width="20" height="20" patternUnits="userSpaceOnUse"
+                     patternTransform="rotate(45)">
+              <rect width="10" height="20" fill="#e5484d" />
+              <rect x="10" width="10" height="20" fill="#ffffff" />
+            </pattern>
+            <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+              <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000" flood-opacity="0.35" />
+            </filter>
+          </defs>
+
+          <!-- 바탕 = 아스팔트, 네 모서리 = 보도 블록(교차로 쪽 모서리를 둥글게) -->
+          <rect class="asphalt" x="0" y="0" width="400" height="400" />
+          <rect class="block" x="-30" y="-30" width="166" height="166" rx="22" />
+          <rect class="block" x="264" y="-30" width="166" height="166" rx="22" />
+          <rect class="block" x="-30" y="264" width="166" height="166" rx="22" />
+          <rect class="block" x="264" y="264" width="166" height="166" rx="22" />
+
+          <!-- 중앙 칸 (차가 있으면 주황) -->
+          <rect id="center" class="center" x="140" y="140" width="120" height="120" />
+
+          <!-- 차선 가운데 노란 이중선 -->
+          <g class="laneYellow">
+            <line x1="198" y1="0" x2="198" y2="112" /><line x1="202" y1="0" x2="202" y2="112" />
+            <line x1="198" y1="288" x2="198" y2="400" /><line x1="202" y1="288" x2="202" y2="400" />
+            <line x1="0" y1="198" x2="112" y2="198" /><line x1="0" y1="202" x2="112" y2="202" />
+            <line x1="288" y1="198" x2="400" y2="198" /><line x1="288" y1="202" x2="400" y2="202" />
+          </g>
+          <!-- 횡단보도 -->
+          <rect x="144" y="114" width="112" height="22" fill="url(#zebraV)" />
+          <rect x="144" y="264" width="112" height="22" fill="url(#zebraV)" />
+          <rect x="114" y="144" width="22" height="112" fill="url(#zebraH)" />
+          <rect x="264" y="144" width="22" height="112" fill="url(#zebraH)" />
+          <!-- 정지선 (들어오는 차선에만. 우측 통행) -->
+          <g class="stopLine">
+            <line x1="140" y1="108" x2="198" y2="108" />
+            <line x1="202" y1="292" x2="260" y2="292" />
+            <line x1="108" y1="202" x2="108" y2="260" />
+            <line x1="292" y1="140" x2="292" y2="198" />
+          </g>
+
+          <!-- 방향별 신호등(점) + 글자 "N G 3대" (색 = 신호색). JS 가 class 를 바꾼다 -->
+          <circle id="lN" class="lamp" cx="170" cy="22" r="7" />
+          <circle id="lS" class="lamp" cx="230" cy="378" r="7" />
+          <circle id="lW" class="lamp" cx="22" cy="230" r="7" />
+          <circle id="lE" class="lamp" cx="378" cy="170" r="7" />
+          <text id="tN" class="sig" x="184" y="27" text-anchor="start">N</text>
+          <text id="tS" class="sig" x="216" y="383" text-anchor="end">S</text>
+          <text id="tW" class="sig" x="12" y="252" text-anchor="start">W</text>
+          <text id="tE" class="sig" x="388" y="156" text-anchor="end">E</text>
+
+          <!-- 트래킹 암 자리 (북동 모서리, 표시만) -->
+          <g class="tracker">
+            <circle cx="345" cy="62" r="14" />
+            <circle cx="345" cy="62" r="5" class="lens" />
+            <text x="345" y="98" text-anchor="middle">트래킹 암</text>
+          </g>
+
+          <!-- 팔: 막대는 오른쪽을 향하게 그리고, JS 가 회전 각도만 바꾼다 (회전 중심 = 로봇 원) -->
+          <rect id="barW" class="bar" x="95" y="87" width="190" height="16" rx="8"
+                style="transform-origin: 95px 95px" filter="url(#shadow)" />
+          <rect id="barE" class="bar" x="305" y="297" width="190" height="16" rx="8"
+                style="transform-origin: 305px 305px" filter="url(#shadow)" />
+          <g filter="url(#shadow)">
+            <circle class="robot" cx="95" cy="95" r="20" />
+            <circle class="robot" cx="305" cy="305" r="20" />
+          </g>
+          <circle class="hub" cx="95" cy="95" r="7" />
+          <circle class="hub" cx="305" cy="305" r="7" />
+          <text class="robotName" x="50" y="58" text-anchor="middle">팔 W</text>
+          <text class="robotName" x="350" y="358" text-anchor="middle">팔 E</text>
+        </svg>
+      </div>
+
+      <!-- 비상정지 + 모드 선택: 한 카드로 합침 -->
+      <div class="card">
+        <h2 style="margin-top: 14px">모드 선택</h2>
+        <div class="row">
+          <button id="mAUTO" onclick="post('/api/mode', { mode: 'AUTO' })">
+            AUTO
+          </button>
+          <button id="mMANUAL" onclick="post('/api/mode', { mode: 'MANUAL' })">
+            MANUAL
+          </button>
+        </div>
+        <h2 style="margin-top: 14px">MANUAL 입력</h2>
+        <div class="row">
+          <button id="cPOSE" onclick="post('/api/manual', { cmd: 'POSE' })">
+            웹캠 포즈 따르기
+          </button>
+          <button
+            id="cSTOP_EW"
+            onclick="post('/api/manual', { cmd: 'STOP_EW' })"
+          >
+            남북 진행
+          </button>
+          <button
+            id="cSTOP_NS"
+            onclick="post('/api/manual', { cmd: 'STOP_NS' })"
+          >
+            동서 진행
+          </button>
+        </div>
+        <h2 style="margin-top: 14px">비상정지</h2>
+        <div class="row">
+          <!-- 버튼 하나로: 평소엔 "비상정지", 비상정지 중엔 "비상정지 해제"로 바뀜 (render 에서 바꿈) -->
+          <button id="estopBtn" onclick="toggleEstop()">■ 비상정지</button>
+        </div>
+      </div>
+
+      <div class="card" id="logCard">
+        <h2>기록 (모드 전환·신호 변경)</h2>
+        <div id="events"></div>
+      </div>
+
+      <!-- 서보 각도 설정 카드 (주석 처리됨 — 다시 쓰려면 이 주석 기호만 지우면 됨. arms.json 각도 맞출 때)
+          <div class="card">
+            <h2>서보 각도 설정</h2>
+            <div class="row" style="margin-bottom: 10px">
+              <span class="small">팔</span>
+              <button class="arm-tab" id="tab_W" onclick="selectArm('W')">
+                W
+              </button>
+              <button class="arm-tab on" id="tab_E" onclick="selectArm('E')">
+                E
+              </button>
+            </div>
+            <div id="servoRows"></div>
+            <div
+              class="row"
+              style="margin-top: 8px; justify-content: space-between"
+            >
+              <label class="small"
+                ><input type="checkbox" id="servoAuto" checked /> 슬라이더를
+                놓으면 바로 보내기</label
+              >
+              <button onclick="sendAllServos()">2개 모두 보내기</button>
+            </div>
+          </div>
+          -->
+
+      <!-- USB 카메라 화면: 서버(camera.py)가 OpenCV 로 읽어 /video 로 계속 보내 준다 -->
+      <div class="card">
+        <h2>전체 카메라</h2>
+        <div class="videoBox">
+          <img class="mqttVideo" src="/video" alt="" />
+          <div class="videoLost" id="lost_camera">연결 끊김</div>
+        </div>
+      </div>
+
+      <!-- MQTT 로 받은 영상 2개: 서버(mqtt_video.py)가 JPEG 를 받아 /mqtt_video/<이름> 으로 보내 준다.
+             이름·주제는 server.py 의 MQTT_VIDEOS. 3초 넘게 안 오면 "연결 끊김" 이 겹쳐 뜬다 (render 에서). -->
+      <div class="card">
+        <h2>트래킹 카메라</h2>
+        <div class="videoBox">
+          <img class="mqttVideo" src="/mqtt_video/tracker" alt="" />
+          <div class="videoLost" id="lost_tracker">연결 끊김</div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>수신호 카메라</h2>
+        <div class="videoBox">
+          <img class="mqttVideo" src="/mqtt_video/pose" alt="" />
+          <div class="videoLost" id="lost_pose">연결 끊김</div>
+        </div>
+      </div>
+
+      <!-- 팔 자세 카드 (주석 처리됨 — 다시 쓰려면 이 주석 기호만 지우면 됨)
+          <div class="card">
+            <h2>팔 자세</h2>
+            (줄은 /api/arms 를 읽어 JS 가 만든다)
+            <div id="armRows">불러오는 중…</div>
+            <div class="small" style="margin-top: 8px">
+              A·B = 도로1 일자·절반 / C·D = 도로2 일자·절반 / U = 들어 올림(모두
+              열림)
+            </div>
+          </div>
+          -->
+    </main>
+    <div id="toast"></div>
+
+    <script>
+      // 화면은 0.3초마다 /api/state 를 받아 다시 그린다. (단순하고, 서버가 재시작돼도 알아서 복구됨)
+      const DIRS = ["N", "E", "S", "W"];
+      const $ = (id) => document.getElementById(id);
+
+      function toast(msg) {
+        const t = $("toast");
+        t.textContent = msg;
+        t.classList.add("show");
+        clearTimeout(t._h);
+        t._h = setTimeout(() => t.classList.remove("show"), 2000);
+      }
+
+      // hideMsg: 서버 응답 문구가 이것과 같으면 토스트를 띄우지 않는다
+      //   (그 외 문구 — 실패, "브로커 끊김!" 경고 등 — 는 그대로 띄움)
+      async function post(url, body, hideMsg = null) {
+        try {
+          const r = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const j = await r.json();
+          if (j.msg !== hideMsg) toast(j.msg || (j.ok ? "완료" : "실패"));
+        } catch (e) {
+          toast("서버에 연결할 수 없음");
+        }
+        refresh();
+      }
+
+      // 비상정지 버튼: 지금 비상정지 중이면 해제, 아니면 비상정지 (상태는 render 가 0.3초마다 갱신)
+      let estopOn = false;
+      function toggleEstop() {
+        // 비상정지를 켤 때는 "비상정지 ON" 토스트를 띄우지 않는다 (빨간 알림 토스트가 대신 뜸)
+        post("/api/estop", { on: !estopOn }, "비상정지 ON");
+      }
+
+      function sendQueue() {
+        const body = {};
+        DIRS.forEach((d) => (body[d] = Number($("in" + d).value) || 0));
+        post("/api/queue", body);
+      }
+
+      // 인터락/비상정지 알림 토스트.
+      // render 는 0.3초마다 불리므로, 문구가 "바뀔 때만" 새 토스트를 띄우고
+      // 상태가 끝날 때까지 떠 있게(duration -1) 했다가 상태가 풀리면 닫는다.
+      let alertToast = null;
+      let alertText = "";
+      function showAlert(kind, text) {
+        if (text === alertText) return; // 같은 상태 → 그대로 둠
+        alertText = text;
+        if (alertToast) {
+          alertToast.hideToast();
+          alertToast = null;
+        }
+        if (!text) return; // 상태가 풀림 → 닫기만
+        if (typeof Toastify === "undefined") {
+          toast(text); // CDN 을 못 받았을 때(인터넷 없음) 기본 토스트로 대신
+          return;
+        }
+        alertToast = Toastify({
+          text,
+          duration: -1, // 상태가 풀릴 때까지 유지
+          gravity: "bottom",
+          position: "right",
+          offset: { x: 5, y: 50 }, // 기본 토스트(#toast, 우측 하단)와 겹치지 않게 조금 위에
+          className: "alert-" + kind, // 색은 CSS(.toastify.alert-estop / .alert-interlock)에서
+        });
+        alertToast.showToast();
+      }
+
+      function render(s) {
+        // 상단: MQTT·접속 상태
+        const m = $("mqtt");
+        m.textContent = s.mqtt_connected
+          ? `MQTT 연결됨 ${s.broker}`
+          : `MQTT 끊김 ${s.broker}`;
+        m.className = "pill " + (s.mqtt_connected ? "ok" : "bad");
+        $("clients").innerHTML = Object.entries(s.clients)
+          .sort()
+          .map(
+            ([n, st]) =>
+              `<span class="pill ${st === "online" ? "ok" : "bad"}">${n}</span>`,
+          )
+          .join(" ");
+
+        // 인터락/비상정지 알림 → 우측 하단 토스트 (발표 시나리오 2단계 "인터락" 표시용)
+        // (비상정지 OFF 후 모드를 고르기 전 상태는 토스트를 띄우지 않음)
+        if (s.mode === "ESTOP" && s.estop) {
+          showAlert("estop", "비상정지 중 — 해제 버튼을 누르세요");
+        } else if (s.waiting_interlock) {
+          showAlert(
+            "interlock",
+            "인터락 — 교차로 중앙에 차가 있어 신호를 넘기지 않고 대기 중",
+          );
+        } else {
+          showAlert(null, "");
+        }
+
+        // 교차로
+        // 도로 끝 글자: "N G 3대 🚑" (글자색 = 신호색)
+        DIRS.forEach((d) => {
+          const c = s.signal[d];
+          const t = $("t" + d);
+          t.setAttribute("class", "sig " + c); // SVG 는 className 대신 setAttribute
+          $("l" + d).setAttribute("class", "lamp " + c); // 신호등 점
+          t.textContent =
+            `${d} ${c}` +
+            (s.queue ? ` ${s.queue[d]}대` : "") +
+            (s.emergency && s.emergency.dir === d ? " 🚑" : "");
+        });
+        // 팔 방향: 서버가 마지막으로 보낸 자세(arm_phase). 아직 없으면 남북진행 그림.
+        // 회전 각도(화면 기준, +는 시계방향): 막대는 원래 오른쪽을 향함
+        //   남북진행: W 아래(90°),  E 위(-90°)
+        //   동서진행: W 오른쪽(0°), E 왼쪽(-180°)  ← 둘 다 반시계 90°
+        const ew = s.arm_phase === "EW";
+        $("barW").style.transform = `rotate(${ew ? 0 : 90}deg)`;
+        $("barE").style.transform = `rotate(${ew ? -180 : -90}deg)`;
+        // 중앙 칸: 차가 있으면(occupied) 주황색으로만 표시한다
+        $("center").setAttribute(
+          "class",
+          "center" + (s.interlock === "occupied" ? " occupied" : ""),
+        );
+
+        // MQTT 영상: 3초 넘게 안 오면 "연결 끊김" (서버가 판단해서 false 로 알려 줌)
+        Object.entries(s.videos || {}).forEach(([name, ok]) => {
+          const el = $("lost_" + name);
+          if (el) el.classList.toggle("on", !ok);
+        });
+
+        // 비상정지 버튼 글자·색 바꾸기
+        estopOn = !!s.estop;
+        const eb = $("estopBtn");
+        eb.textContent = estopOn
+          ? "비상정지 해제 (그 다음 모드 선택)"
+          : "■ 비상정지";
+        eb.classList.toggle("release", estopOn);
+
+        // 버튼 강조
+        ["AUTO", "MANUAL"].forEach((x) =>
+          $("m" + x).classList.toggle(
+            "on",
+            s.user_mode === x && !s.estop_latched,
+          ),
+        );
+        $("cPOSE").classList.toggle("on", s.manual_source === "pose");
+        ["STOP_EW", "STOP_NS"].forEach((x) =>
+          $("c" + x).classList.toggle(
+            "on",
+            s.manual_source === "button" && s.manual_cmd === x,
+          ),
+        );
+        // 비상정지 모드(해제 후 모드를 다시 고르기 전까지 포함)에는 MANUAL 입력 버튼을 막는다
+        ["POSE", "STOP_EW", "STOP_NS"].forEach(
+          (x) => ($("c" + x).disabled = s.mode === "ESTOP"),
+        );
+
+        renderEvents(s.events);
+      }
+
+      // ---------- 기록란 (터미널 모양) ----------
+      const esc = (t) =>
+        t.replace(
+          /[&<>"]/g,
+          (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
+        );
+
+      // 한 줄 "HH:MM:SS.mmm  내용" 을 종류에 맞게 색칠한 HTML 로 바꾼다
+      function colorLine(line) {
+        const cut = line.indexOf("  ");
+        const ts = line.slice(0, cut),
+          text = line.slice(cut + 2);
+        let body = esc(text);
+        let cls = "";
+        if (text.startsWith("신호 ")) {
+          // NS:G 처럼 신호 글자마다 색을 입힌다
+          body = body.replace(
+            /(NS|EW):([GYR])/g,
+            '$1:<span class="s$2">$2</span>',
+          );
+        } else if (text.includes("비상정지") || text.includes("ESTOP"))
+          cls = "estop";
+        else if (text.startsWith("모드")) cls = "mode";
+        else if (text.includes("인터락")) cls = "lock";
+        else if (text.includes("포즈") || text.includes("MANUAL"))
+          cls = "manual";
+        else if (text.startsWith("접속 상태"))
+          cls = text.endsWith("offline") ? "estop" : "conn";
+        return `<span class="ts">${esc(ts)}</span>  <span class="${cls}">${body}</span>`;
+      }
+
+      let lastEvents = "";
+      function renderEvents(events) {
+        const key = events.join("\n");
+        if (key === lastEvents) return; // 바뀐 게 없으면 다시 그리지 않음 (드래그 선택 유지)
+        lastEvents = key;
+        $("events").innerHTML = events.map(colorLine).join("\n"); // 원래대로 최신이 맨 위
+      }
+
+      async function refresh() {
+        try {
+          const r = await fetch("/api/state");
+          render(await r.json());
+        } catch (e) {
+          $("mqtt").textContent = "두뇌 서버 응답 없음";
+          $("mqtt").className = "pill bad";
+        }
+      }
+      // ---------- 팔 자세 버튼 (arms.json) ----------
+      const POSES = ["A", "B", "C", "D", "U"];
+      // 쓰는 팔은 W, E 2대 (화면 순서도 이대로). 이름 = arms.json 키 = 주제 class/servo/<팔>
+      const ARMS = ["W", "E"];
+
+      // 버튼에 마우스를 올리면 보이는 설명 (자세 뜻과 각도)
+      function poseTitle(pose, angles) {
+        const what = {
+          A: "도로1 일자 — 2차선 막음",
+          B: "도로1 절반 — 들어오는 차선만 막음",
+          C: "도로2 일자 — 2차선 막음",
+          D: "도로2 절반 — 들어오는 차선만 막음",
+          U: "들어 올림 — 둘 다 열림",
+        }[pose];
+        return `${what}\n서보 각도 [밑판, 어깨, 팔꿈치, 손목] = [${angles.join(", ")}]`;
+      }
+
+      async function loadArms() {
+        const box = $("armRows");
+        try {
+          const j = await (await fetch("/api/arms")).json();
+          if (!j.ok) {
+            box.textContent = j.msg;
+            return;
+          }
+          box.innerHTML = ARMS.filter((arm) => j.arms[arm]) // arms.json 에 있는 팔만, W → E 순서
+            .map((arm) => [arm, j.arms[arm]])
+            .map(
+              ([arm, cfg]) =>
+                `<div class="arm-row">
+               <span class="arm-name">팔 ${esc(arm)}</span>
+               ${POSES.map(
+                 (p) => `<button class="pose-btn" id="pose_${esc(arm)}_${p}"
+                   title="${esc(poseTitle(p, cfg.poses[p]))}"
+                   onclick="sendPose('${esc(arm)}','${p}')">${p}</button>`,
+               ).join("")}
+             </div>`,
+            )
+            .join("");
+        } catch (e) {
+          box.textContent = "arms.json 을 불러오지 못함";
+        }
+      }
+
+      async function sendPose(arm, pose) {
+        try {
+          const r = await fetch("/api/arm", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ arm, pose }),
+          });
+          const j = await r.json();
+          toast(j.msg);
+          if (j.ok) {
+            // 이 팔에서 마지막으로 보낸 자세 버튼만 파랗게
+            POSES.forEach((p) =>
+              $(`pose_${arm}_${p}`).classList.toggle("on", p === pose),
+            );
+          }
+        } catch (e) {
+          toast("서버에 연결할 수 없음");
+        }
+        refresh();
+      }
+
+      // ---------- 서보 각도 직접 설정 (web_servo.py 방식) ----------
+      // 서보 번호와 이름 (arms.json 설명과 같은 순서)
+      const SERVOS = [
+        [1, "밑판", "D5"],
+        [2, "어깨", "D6"],
+        [3, "팔꿈치", "D9"],
+        [4, "손목", "D10"],
+      ];
+      // 팔마다 슬라이더 값을 기억한다 (팔을 바꿨다 돌아와도 값이 남아 있게). 처음은 90도.
+      const servoValues = {
+        W: [90, 90, 90, 90],
+        E: [90, 90, 90, 90],
+      };
+      let servoArm = "E";
+
+      function buildServoRows() {
+        $("servoRows").innerHTML = SERVOS.map(
+          ([n, name, pin]) =>
+            `<div class="servo-row">
+             <span class="sname">S${n} ${name}<small>${pin}</small></span>
+             <input type="range" id="sv${n}" min="0" max="180" value="${servoValues[servoArm][n - 1]}"
+                    oninput="servoInput(${n}, this.value)"
+                    onchange="if ($('servoAuto').checked) sendServo(${n})">
+             <span class="sval" id="svv${n}">${servoValues[servoArm][n - 1]}</span>
+             <button onclick="sendServo(${n})">보내기</button>
+           </div>`,
+        ).join("");
+      }
+
+      function servoInput(n, value) {
+        servoValues[servoArm][n - 1] = Number(value);
+        $("svv" + n).textContent = value;
+      }
+
+      function selectArm(arm) {
+        servoArm = arm;
+        ARMS.forEach((d) => $("tab_" + d).classList.toggle("on", d === arm));
+        buildServoRows();
+      }
+
+      // 서보 하나 보내기. quiet=true 면 안내 글을 띄우지 않는다 (4개 한꺼번에 보낼 때)
+      async function sendServo(n, quiet) {
+        const body = {
+          arm: servoArm,
+          servo: n,
+          angle: servoValues[servoArm][n - 1],
+        };
+        try {
+          const r = await fetch("/api/servo", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const j = await r.json();
+          if (!quiet || !j.ok) toast(j.msg);
+          return j.ok;
+        } catch (e) {
+          toast("서버에 연결할 수 없음");
+          return false;
+        }
+      }
+
+      async function sendAllServos() {
+        // 순서대로 하나씩 (앞의 것이 실패하면 멈춤 — 예: 비상정지 중)
+        for (const [n] of SERVOS) {
+          if (!(await sendServo(n, true))) return;
+        }
+        toast(`팔 ${servoArm} → [${servoValues[servoArm].join(", ")}]`);
+      }
+
+      // 서보·팔 자세 카드는 주석 처리될 수 있으므로, 화면에 있을 때만 만든다
+      // (없는데 부르면 오류로 아래 refresh 까지 멈춘다)
+      if ($("servoRows")) buildServoRows();
+      if ($("armRows")) loadArms();
+      setInterval(refresh, 300);
+      refresh();
+    </script>
+  </body>
+</html>
